@@ -4,25 +4,21 @@
 
 负责协调 AI TechTracker 系统完整工作流程的编排，不直接承担具体业务逻辑。
 
-新的架构分层：
-- 采集层（acquisition）：`DataAcquisitionAgent`
-- 筛选层（filtering）：`FilteringAgent`
-- 富化层（enrichment）：`ClassificationAgent`（标签 + 本土化标题 + 中文摘要）
+架构分层：
+- 采集层（data_acquisition）：DataAcquisitionAgent
+- 筛选层（filtering）：FilteringAgent（关键词粗筛）
+- 精筛层（ai_relevance）：AIRelevanceAgent（LLM 精筛）
+- 富化层（classification）：ClassificationAgent（标签 + 本土化标题 + 中文摘要）
 - 报告层（report_generation）：后续可扩展为独立 Agent
-
-ControllerAgent 只做：
-- 子 Agent 的注册和生命周期管理
-- 各阶段顺序编排与错误兜底
-- 统一日志与系统状态汇总
 """
 
-import asyncio
 from datetime import datetime
 from typing import Dict, Any
 
 from .base_agent import BaseAgent
 from .data_acquisition_agent import DataAcquisitionAgent
 from .filtering_agent import FilteringAgent
+from .ai_relevance_agent import AIRelevanceAgent
 import config
 
 
@@ -34,33 +30,24 @@ class ControllerAgent(BaseAgent):
             name="ControllerAgent",
             description="主控Agent，负责协调数据采集、内容处理和报告生成的全流程",
         )
-        # 子 Agent 注册表：
-        # acquisition / filtering / classification / report_generation
         self.sub_agents: Dict[str, BaseAgent] = {}
         self.workflow_history = []
         self.current_stage = "idle"
 
-        # 工作流程配置
         self.workflow_config = {
-            "data_acquisition_timeout": 300,  # 5分钟
-            "content_processing_timeout": 600,  # 10分钟
+            "data_acquisition_timeout": 300,
+            "content_processing_timeout": 600,
             "max_retries": 3,
             "parallel_processing": True,
         }
 
-        # 默认注册采集 + 筛选层
+        # 默认注册采集 + 关键词粗筛 + LLM 精筛
         self.sub_agents["data_acquisition"] = DataAcquisitionAgent()
         self.sub_agents["filtering"] = FilteringAgent()
+        self.sub_agents["ai_relevance"] = AIRelevanceAgent()
 
     async def register_agent(self, agent: BaseAgent, agent_type: str):
-        """注册子Agent到系统中
-
-        agent_type 建议范围：
-        - "data_acquisition" 采集层
-        - "filtering" 筛选层
-        - "classification" 富化层（标签 + 标题 + 中文摘要）
-        - "report_generation" 报告层
-        """
+        """注册子Agent到系统中"""
         if agent_type in self.sub_agents:
             self.logger.warning(f"Agent类型 {agent_type} 已存在，将被替换")
 
@@ -69,26 +56,25 @@ class ControllerAgent(BaseAgent):
         self.logger.info(f"成功注册Agent: {agent_type} - {agent.name}")
 
     async def process(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
-        """执行完整的 AI 技术追踪工作流程"""
+        """执行完整工作流程"""
         self.logger.info("=== AI TechTracker Agent系统开始执行 ===")
 
         start_time = datetime.now()
         self.current_stage = "starting"
 
         try:
-            # 1. 数据采集阶段
+            # 1) 数据采集
             self.current_stage = "data_acquisition"
             acquisition_result = await self._execute_data_acquisition(input_data)
 
-            # 2. 内容处理阶段
+            # 2) 内容处理（关键词粗筛 → LLM 精筛 → 富化）
             self.current_stage = "content_processing"
             processing_result = await self._execute_content_processing(acquisition_result)
 
-            # 3. 报告生成阶段
+            # 3) 报告生成
             self.current_stage = "report_generation"
             report_result = await self._execute_report_generation(processing_result)
 
-            # 记录工作流程历史
             execution_time = (datetime.now() - start_time).total_seconds()
             workflow_record = {
                 "timestamp": start_time.isoformat(),
@@ -120,13 +106,9 @@ class ControllerAgent(BaseAgent):
         except Exception as e:
             self.current_stage = "error"
             self.logger.error(f"工作流程执行失败: {e}")
-            return {
-                "status": "error",
-                "error": str(e),
-                "current_stage": self.current_stage,
-            }
+            return {"status": "error", "error": str(e), "current_stage": self.current_stage}
 
-    # ===== 阶段 1：数据采集层 =====
+    # ===== 阶段 1：数据采集 =====
 
     async def _execute_data_acquisition(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         self.logger.info("开始数据采集阶段")
@@ -138,15 +120,13 @@ class ControllerAgent(BaseAgent):
         try:
             agent = self.sub_agents["data_acquisition"]
             result = await agent.process(input_data)
-            self.logger.info(
-                f"数据采集完成，获取到 {result.get('articles_count', 0)} 篇文章"
-            )
+            self.logger.info(f"数据采集完成，获取到 {result.get('articles_count', 0)} 篇文章")
             return result
         except Exception as e:
             self.logger.error(f"数据采集Agent执行失败: {e}")
             return await self._fallback_data_acquisition(input_data)
 
-    # ===== 阶段 2：内容处理层（筛选 → 富化 → 摘要） =====
+    # ===== 阶段 2：内容处理（筛选 → 精筛 → 富化） =====
 
     async def _execute_content_processing(self, acquisition_result: Dict[str, Any]) -> Dict[str, Any]:
         self.logger.info("开始内容处理阶段")
@@ -157,22 +137,27 @@ class ControllerAgent(BaseAgent):
             return {"status": "skipped", "message": "无内容需要处理"}
 
         processed_articles = []
-        filtered_count = 0
+        keyword_filtered = 0
+        llm_filtered = 0
 
         for article in articles:
             try:
-                # 2.1 筛选阶段
+                # 2.1 关键词粗筛
                 filtering_result = await self._execute_filtering(article)
                 if not filtering_result.get("is_relevant", False):
-                    filtered_count += 1
+                    keyword_filtered += 1
                     continue
 
-                # 2.2 富化阶段（标签 + 本土化标题 + 中文摘要）
-                classification_result = await self._execute_classification(
-                    article, filtering_result
-                )
+                # 2.2 LLM 精筛（第二道门）
+                ai_relevance_result = await self._execute_ai_relevance(article, filtering_result)
+                if not ai_relevance_result.get("is_relevant", False):
+                    llm_filtered += 1
+                    continue
 
-                # 2.3 直接复用分类阶段生成的中文摘要，不再单独调用摘要Agent
+                # 2.3 富化（可选：若你未注册 classification，则走传统兜底）
+                classification_result = await self._execute_classification(article, filtering_result)
+
+                # 2.4 摘要：直接复用 classification 的 zh_summary
                 zh_summary = (classification_result.get("zh_summary") or "").strip()
                 summarization_result = {
                     "summary": zh_summary,
@@ -183,43 +168,27 @@ class ControllerAgent(BaseAgent):
                 processed_article = {
                     **article,
                     "filtering_result": filtering_result,
+                    "ai_relevance_result": ai_relevance_result,
                     "classification_result": classification_result,
                     "summarization_result": summarization_result,
                     "processed_at": datetime.now().isoformat(),
                 }
                 processed_articles.append(processed_article)
 
-                # 终端导读日志
-                tags = classification_result.get("tags") or classification_result.get(
-                    "categories"
-                )
-                zh_title = classification_result.get("zh_title") or article.get(
-                    "title", ""
-                )
-                if zh_summary:
-                    short_summary = (
-                        zh_summary[:120] + "..." if len(zh_summary) > 120 else zh_summary
-                    )
-                else:
-                    short_summary = ""
-
-                self.logger.info(
-                    f"AI分析完成 - 标签: {tags}, 标题: {zh_title}, 摘要: {short_summary}"
-                )
-
             except Exception as e:
-                self.logger.error(
-                    f"处理文章失败: {article.get('title', 'Unknown')} - {e}"
-                )
+                self.logger.error(f"处理文章失败: {article.get('title', 'Unknown')} - {e}")
 
         self.logger.info(
-            f"内容处理完成: {len(processed_articles)}篇文章通过筛选，{filtered_count}篇被过滤"
+            f"内容处理完成: {len(processed_articles)}篇文章通过筛选，"
+            f"关键词过滤 {keyword_filtered} 篇，LLM 精筛过滤 {llm_filtered} 篇"
         )
 
         return {
             "status": "completed",
             "articles_processed": len(processed_articles),
-            "articles_filtered": filtered_count,
+            "articles_filtered": keyword_filtered + llm_filtered,
+            "articles_filtered_by_keywords": keyword_filtered,
+            "articles_filtered_by_llm": llm_filtered,
             "processed_articles": processed_articles,
         }
 
@@ -229,38 +198,47 @@ class ControllerAgent(BaseAgent):
                 return await self.sub_agents["filtering"].process(article)
             except Exception as e:
                 self.logger.warning(f"筛选Agent执行失败，使用传统方式: {e}")
-
-        # 兼容：传统关键词匹配
         return self._traditional_filtering(article)
 
-    async def _execute_classification(
-        self, article: Dict[str, Any], filtering_result: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    async def _execute_ai_relevance(self, article: Dict[str, Any], filtering_result: Dict[str, Any]) -> Dict[str, Any]:
+        """关键词粗筛后，用 LLM 再做一次精筛。若未启用则默认放行。"""
+        if "ai_relevance" in self.sub_agents:
+            try:
+                input_data = {"article": article, "filtering_result": filtering_result}
+                return await self.sub_agents["ai_relevance"].process(input_data)
+            except Exception as e:
+                self.logger.warning(f"LLM 精筛Agent执行失败，默认放行: {e}")
+
+        return {
+            "is_relevant": True,
+            "confidence": 0.3,
+            "reason": "ai_relevance agent not enabled; pass",
+            "method": "traditional_pass",
+        }
+
+    async def _execute_classification(self, article: Dict[str, Any], filtering_result: Dict[str, Any]) -> Dict[str, Any]:
         if "classification" in self.sub_agents:
             try:
                 input_data = {"article": article, "filtering_result": filtering_result}
                 return await self.sub_agents["classification"].process(input_data)
             except Exception as e:
                 self.logger.warning(f"分类Agent执行失败，使用传统方式: {e}")
-
         return self._traditional_classification(article)
 
-    # ===== 阶段 3：报告层 =====
+    # ===== 阶段 3：报告生成 =====
 
     async def _execute_report_generation(self, processing_result: Dict[str, Any]) -> Dict[str, Any]:
         self.logger.info("开始报告生成阶段")
 
         if "report_generation" in self.sub_agents:
             try:
-                return await self.sub_agents["report_generation"].process(
-                    processing_result
-                )
+                return await self.sub_agents["report_generation"].process(processing_result)
             except Exception as e:
                 self.logger.warning(f"报告生成Agent执行失败，使用传统方式: {e}")
 
         return self._traditional_report_generation(processing_result)
 
-    # ===== 兼容旧逻辑的兜底实现 =====
+    # ===== 兜底实现 =====
 
     async def _fallback_data_acquisition(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         self.logger.info("使用传统数据采集方式")
@@ -274,8 +252,8 @@ class ControllerAgent(BaseAgent):
     def _traditional_filtering(self, article: Dict[str, Any]) -> Dict[str, Any]:
         title = article.get("title", "") or ""
         summary = article.get("summary", "") or ""
-
         text = f"{title} {summary}".lower()
+
         is_ai = False
         for kw in getattr(config, "AI_RELATED_KEYWORDS", []):
             if kw.lower() in text:
@@ -290,10 +268,6 @@ class ControllerAgent(BaseAgent):
 
     def _traditional_classification(self, article: Dict[str, Any]) -> Dict[str, Any]:
         return {"categories": ["general"], "method": "traditional"}
-
-    def _traditional_summarization(self, article: Dict[str, Any]) -> Dict[str, Any]:
-        title = article.get("title", "")
-        return {"summary": f"关于{title}的技术内容", "method": "traditional"}
 
     def _traditional_report_generation(self, processing_result: Dict[str, Any]) -> Dict[str, Any]:
         return {

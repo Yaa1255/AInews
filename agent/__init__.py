@@ -10,8 +10,10 @@ __author__ = "AI TechTracker Team"
 
 from .base_agent import BaseAgent
 from .controller_agent import ControllerAgent
+from .ai_relevance_agent import AIRelevanceAgent
 
 __all__ = [
     "BaseAgent",
     "ControllerAgent",
+    "AIRelevanceAgent",
 ]
