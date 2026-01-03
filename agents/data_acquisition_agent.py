@@ -20,6 +20,26 @@ import requests
 
 import config
 from .base_agent import BaseAgent
+from datetime import datetime
+from typing import Optional
+
+def _parse_iso_utc(s: Optional[str]) -> Optional[datetime]:
+    """
+    解析类似 '2026-01-02T23:00:00Z' / '2026-01-02T23:00:00' 的 UTC 时间字符串为 naive datetime（UTC）。
+    解析失败返回 None。
+    """
+    if not s or not isinstance(s, str):
+        return None
+    t = s.strip()
+    if not t:
+        return None
+    # 兼容末尾 Z
+    if t.endswith("Z"):
+        t = t[:-1]
+    try:
+        return datetime.fromisoformat(t)
+    except Exception:
+        return None
 
 
 class DataAcquisitionAgent(BaseAgent):
@@ -150,21 +170,50 @@ class DataAcquisitionAgent(BaseAgent):
 
     # ---------------------- 主流程 ----------------------
 
+    # agent/data_acquisition_agent.py
+
+    from datetime import datetime, timedelta
+    from typing import Dict, Any, Optional
+
+    def _parse_iso_utc(s: Optional[str]) -> Optional[datetime]:
+        if not s or not isinstance(s, str):
+            return None
+        t = s.strip()
+        if not t:
+            return None
+        # 兼容形如 2026-01-03T00:00:00Z
+        if t.endswith("Z"):
+            t = t[:-1]
+        try:
+            return datetime.fromisoformat(t)
+        except Exception:
+            return None
+
     async def process(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
-        """执行数据采集"""
+        """执行数据采集（支持指定 UTC 窗口）"""
         await self.initialize()
 
         config_data = input_data.get("config", {}) or {}
+
         time_range_hours = int(config_data.get("time_range_hours", 24))
         max_per_source = int(config_data.get("max_articles_per_source", 50))
 
-        now = datetime.utcnow()
-        cutoff = now - timedelta(hours=time_range_hours)
+        # ✅ 新增：允许外部指定窗口（UTC ISO）
+        end_time_utc = _parse_iso_utc(config_data.get("end_time_utc"))
+        start_time_utc = _parse_iso_utc(config_data.get("start_time_utc"))
 
-        self.logger.info(f"开始数据采集，窗口：最近 {time_range_hours} 小时，单源最多 {max_per_source} 条")
+        now = end_time_utc or datetime.utcnow()
+        cutoff = start_time_utc or (now - timedelta(hours=time_range_hours))
 
-        all_articles: List[Dict[str, Any]] = []
-        failed_sources: List[str] = []
+        self.logger.info(
+            "开始数据采集，窗口：%s ～ %s（UTC），单源最多 %s 条",
+            cutoff.isoformat() + "Z",
+            now.isoformat() + "Z",
+            max_per_source,
+        )
+
+        all_articles = []
+        failed_sources = []
 
         tasks = [
             asyncio.to_thread(self._fetch_single_source, source, cutoff, max_per_source)
@@ -175,20 +224,22 @@ class DataAcquisitionAgent(BaseAgent):
         for source, result in zip(self.data_sources, results):
             name = source.get("name", "unknown")
             if isinstance(result, Exception):
-                self.logger.error(f"采集数据源失败: {name} - {result}", exc_info=True)
+                self.logger.error("采集数据源失败: %s - %s", name, result, exc_info=True)
                 failed_sources.append(name)
                 continue
 
             source_articles, error = result
             if error:
-                self.logger.error(f"采集数据源失败: {name} - {error}", exc_info=False)
+                self.logger.error("采集数据源失败: %s - %s", name, error, exc_info=False)
                 failed_sources.append(name)
                 continue
 
             all_articles.extend(source_articles)
 
         self.logger.info(
-            f"数据采集完成，共获取 {len(all_articles)} 篇文章，失败数据源数量: {len(failed_sources)}"
+            "数据采集完成，共获取 %s 篇文章，失败数据源数量: %s",
+            len(all_articles),
+            len(failed_sources),
         )
 
         return {
@@ -385,6 +436,7 @@ class DataAcquisitionAgent(BaseAgent):
                 "hn_by": data.get("by", ""),
                 "hn_descendants": data.get("descendants", 0),
             }
+
             articles.append(article)
 
             if len(articles) >= max_per_source:

@@ -1,0 +1,121 @@
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../api/client.ts";
+import type { OverviewOut, PrimaryTagsTopOut, ArticleListOut } from "../api/types.ts";
+import { todayStr } from "../utils/day.ts";
+import { TopBar } from "../components/TopBar.tsx";
+import { OverviewCards } from "../components/OverviewCards.tsx";
+import { TagHeatmap } from "../components/TagHeatmap.tsx";
+import { ArticleList } from "../components/ArticleList";
+import { Loading } from "../components/Loading.tsx";
+import { ErrorState } from "../components/ErrorState.tsx";
+
+type LoadState<T> =
+  | { status: "idle" | "loading" }
+  | { status: "ok"; data: T }
+  | { status: "error"; error: string };
+
+export default function DashboardPage() {
+  const [day, setDay] = useState<string>(todayStr());
+
+  const [q, setQ] = useState("");
+  const [source, setSource] = useState("");
+  const [primaryTag, setPrimaryTag] = useState("");
+
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
+
+  const [overview, setOverview] = useState<LoadState<OverviewOut>>({ status: "idle" });
+  const [tags, setTags] = useState<LoadState<PrimaryTagsTopOut>>({ status: "idle" });
+  const [articles, setArticles] = useState<LoadState<ArticleListOut>>({ status: "idle" });
+
+  const queryKey = useMemo(() => {
+    return JSON.stringify({ day, q, source, primaryTag, page, pageSize });
+  }, [day, q, source, primaryTag, page, pageSize]);
+
+  // day 变化时重置分页
+  useEffect(() => {
+    setPage(1);
+  }, [day, q, source, primaryTag]);
+
+  async function loadAll() {
+    try {
+      setOverview({ status: "loading" });
+      setTags({ status: "loading" });
+      setArticles({ status: "loading" });
+
+      const [ov, tg, art] = await Promise.all([
+        api.overview(day),
+        api.primaryTags(day),
+        api.articles({
+          day,
+          page,
+          page_size: pageSize,
+          q: q.trim() || undefined,
+          source: source.trim() || undefined,
+          primary_tag: primaryTag.trim() || undefined,
+        }),
+      ]);
+
+      setOverview({ status: "ok", data: ov });
+      setTags({ status: "ok", data: tg });
+      setArticles({ status: "ok", data: art });
+    } catch (e: any) {
+      const msg = e?.message ? String(e.message) : "未知错误";
+      setOverview({ status: "error", error: msg });
+      setTags({ status: "error", error: msg });
+      setArticles({ status: "error", error: msg });
+    }
+  }
+
+  useEffect(() => {
+    loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryKey]);
+
+  return (
+    <div className="min-h-screen bg-gray-100">
+      <div className="mx-auto max-w-6xl space-y-4 p-4">
+        <TopBar
+          day={day}
+          onDayChange={(d) => setDay(d)}
+          q={q}
+          onQChange={setQ}
+          source={source}
+          onSourceChange={setSource}
+          primaryTag={primaryTag}
+          onClearPrimaryTag={() => setPrimaryTag("")}
+        />
+
+        {overview.status === "loading" && <Loading />}
+        {overview.status === "error" && <ErrorState error={overview.error} onRetry={loadAll} />}
+        {overview.status === "ok" && <OverviewCards data={overview.data} />}
+
+        {tags.status === "loading" && <Loading />}
+        {tags.status === "error" && <ErrorState error={tags.error} onRetry={loadAll} />}
+        {tags.status === "ok" && (
+          <TagHeatmap
+            items={tags.data.items}
+            onSelectTag={(t) => {
+              setPrimaryTag(t);
+              // 选中标签时自动滚动到列表区域（简单处理）
+              setTimeout(() => {
+                document.getElementById("article-list")?.scrollIntoView({ behavior: "smooth" });
+              }, 50);
+            }}
+          />
+        )}
+
+        <div id="article-list" />
+
+        {articles.status === "loading" && <Loading />}
+        {articles.status === "error" && <ErrorState error={articles.error} onRetry={loadAll} />}
+        {articles.status === "ok" && (
+          <ArticleList
+            data={articles.data}
+            onPageChange={(p) => setPage(p)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

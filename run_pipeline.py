@@ -40,7 +40,7 @@ def pretty_json(obj: Any) -> str:
 
 async def run_full_pipeline(config: Optional[Dict[str, Any]] = None) -> None:
     # 这里按你项目日志推断：包名是 agent（不是 agents）
-    from agent.controller_agent import ControllerAgent
+    from agents.controller_agent import ControllerAgent
 
     controller = ControllerAgent()
 
@@ -48,7 +48,7 @@ async def run_full_pipeline(config: Optional[Dict[str, Any]] = None) -> None:
     classification_registered = False
     reg_error = ""
     try:
-        from agent.classification_agent import ClassificationAgent  # 若你的项目有这个类
+        from agents.classification_agent import ClassificationAgent  # 若你的项目有这个类
 
         await controller.register_agent(ClassificationAgent(), "classification")
         classification_registered = True
