@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 
 export function TopBar(props: {
@@ -15,24 +15,23 @@ export function TopBar(props: {
   onClearPrimaryTag: () => void;
 
   onRefresh: () => void;
+  windowText: string;
 }) {
   const dayLabel = useMemo(() => props.day, [props.day]);
+  const dateRef = useRef<HTMLInputElement>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   async function handleRefresh() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      // ✅ 触发后端采集+筛选+入库（已存在条目会被跳过后续处理：你后端已实现）
       await api.pipelineRun({
         day: props.day,
         max_articles_per_source: 200,
       });
 
-      // ✅ 重新拉取页面数据
       props.onRefresh();
     } catch (e: any) {
-      // 你也可以换成 toast，这里先用最简单的提示
       alert(e?.message || "刷新失败");
     } finally {
       setRefreshing(false);
@@ -43,17 +42,41 @@ export function TopBar(props: {
     <div className="flex flex-col gap-3 rounded-xl border bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex items-center gap-3">
         <div className="text-lg font-semibold">AI 资讯</div>
-        <div className="text-xs text-gray-500">按天窗口：08:00～次日08:00（北京时间）</div>
+        {/*<div className="text-xs text-gray-500">按天窗口：08:00～次日08:00（北京时间）</div>*/}
       </div>
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <div className="flex items-center gap-2">
           <span className="text-sm text-gray-600">日期</span>
+
+          {/* 显示用：展示时间段 */}
           <input
+            type="text"
+            readOnly
+            value={props.windowText ? props.windowText : props.day}
+            onClick={() => {
+              const el = dateRef.current;
+              if (!el) return;
+              // @ts-ignore
+              if (typeof el.showPicker === "function") el.showPicker();
+              else {
+                el.focus();
+                el.click();
+              }
+            }}
+            className="cursor-pointer rounded-md border px-3 py-2 text-sm sm:w-72"
+            title="点击选择日期"
+          />
+
+          {/* 真正的日期选择器：隐藏但可被 showPicker()/click 打开 */}
+          <input
+            ref={dateRef}
             type="date"
             value={dayLabel}
             onChange={(e) => props.onDayChange(e.target.value)}
-            className="rounded-md border px-2 py-1 text-sm"
+            className="absolute h-0 w-0 opacity-0"
+            aria-hidden="true"
+            tabIndex={-1}
           />
         </div>
 
@@ -64,6 +87,12 @@ export function TopBar(props: {
           className="w-full rounded-md border px-3 py-2 text-sm sm:w-56"
         />
 
+        {/*<input*/}
+        {/*  value={props.source}*/}
+        {/*  onChange={(e) => props.onSourceChange(e.target.value)}*/}
+        {/*  placeholder="来源（可选）"*/}
+        {/*  className="w-full rounded-md border px-3 py-2 text-sm sm:w-40"*/}
+        {/*/>*/}
 
         <button
           type="button"

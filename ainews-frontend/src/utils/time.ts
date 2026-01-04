@@ -34,3 +34,10 @@ export function fmtArticleTime(a: {
   const iso =  a.time;
   return fmtBeijingMinute(iso); // 卡片上建议到分钟即可
 }
+
+export function fmtWindowRange(startIso?: string | null, endIso?: string | null): string {
+  if (!startIso || !endIso) return "-";
+  const s = dayjs(startIso).tz(BJ_TZ).format("YYYY/MM/DD HH:mm");
+  const e = dayjs(endIso).tz(BJ_TZ).format("YYYY/MM/DD HH:mm");
+  return `${s} - ${e}`;
+}

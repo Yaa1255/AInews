@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from email.utils import parsedate_to_datetime
 
 
 @dataclass(frozen=True)
@@ -19,10 +20,51 @@ class ArticleCard:
     url: str
 
 
+# 统一“事件时间”口径：published_at 优先，否则 fetched_at
+EVENT_TIME_SQL = "COALESCE(published_at_utc, fetched_at_utc)"
+
+
 def _iso(dt: Optional[datetime]) -> Optional[str]:
     if dt is None:
         return None
-    return dt.isoformat() + "Z"
+    # 保持与现有库中字符串比较一致：ISO + Z
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _normalize_utc_iso_z(s: Optional[str]) -> Optional[str]:
+    """
+    将输入时间字符串尽量规范化成 UTC ISO8601（...Z）。
+    - 支持 ISO 字符串（含 Z / 含偏移 / 不含偏移）
+    - 支持 RFC2822（RSS 常见 pubDate）
+    - 无法解析则返回 None（会自动回退到 fetched_at）
+    注意：若字符串没有时区信息，会按 UTC 处理（不做本地时区猜测，避免误差扩大）。
+    """
+    if not s:
+        return None
+    raw = str(s).strip()
+    if not raw:
+        return None
+
+    # 1) 处理常见 ISO：把 Z 替换成 +00:00 便于 fromisoformat
+    try:
+        iso_in = raw.replace("Z", "+00:00") if raw.endswith("Z") else raw
+        dt = datetime.fromisoformat(iso_in)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    except Exception:
+        pass
+
+    # 2) 处理 RSS pubDate / RFC2822
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    except Exception:
+        return None
 
 
 def upsert_articles(
@@ -32,7 +74,7 @@ def upsert_articles(
 ) -> int:
     """
     将处理后的文章落库（以 url+source 唯一）。
-    返回成功 upsert 的数量（包含 insert 与 replace）。
+    返回成功 upsert 的数量（包含 insert 与 update）。
     """
     sql = """
     INSERT INTO articles (
@@ -67,7 +109,9 @@ def upsert_articles(
         zh_title = (classification.get("zh_title") or a.get("title") or "").strip()
         zh_summary = (classification.get("zh_summary") or "").strip()
 
-        published_at = (a.get("published_at") or "").strip() or None
+        # 输入可能是 ISO/RSS/也可能已经是 "...Z"
+        published_raw = (a.get("published_at") or "").strip() or None
+        published_iso = _normalize_utc_iso_z(published_raw) if published_raw else None
 
         c.execute(
             sql,
@@ -77,7 +121,7 @@ def upsert_articles(
                 (a.get("title") or "").strip(),
                 (a.get("summary") or "").strip(),
                 (a.get("content") or "").strip(),
-                published_at,              # 已是 "...Z" 的字符串也可以直接存
+                published_iso,   # 统一存 UTC ISO(...Z)，解析失败则为 None
                 fetched_iso,
                 zh_title,
                 zh_summary,
@@ -127,25 +171,26 @@ def query_overview(
     window_end_utc_iso: str,
 ) -> Dict[str, Any]:
     """
-    概览卡片：
-    - articles_total：窗口内文章数（以 fetched_at 作为入库时间口径）
-    - sources_count
-    - last_updated：窗口内最新 fetched_at
+    概览卡片（与列表同口径）：
+    - articles_total：窗口内文章数（published_at 优先，否则 fetched_at）
+    - sources_count：窗口内涉及来源数
+    - last_updated：窗口内最新 fetched_at（用于“最后更新时间”口径）
     """
-    sql_total = """
+    sql_total = f"""
     SELECT COUNT(*) AS cnt
     FROM articles
-    WHERE fetched_at_utc >= ? AND fetched_at_utc < ?
+    WHERE {EVENT_TIME_SQL} >= ? AND {EVENT_TIME_SQL} < ?
     """
-    sql_sources = """
+    sql_sources = f"""
     SELECT COUNT(DISTINCT source) AS cnt
     FROM articles
-    WHERE fetched_at_utc >= ? AND fetched_at_utc < ?
+    WHERE {EVENT_TIME_SQL} >= ? AND {EVENT_TIME_SQL} < ?
     """
-    sql_last = """
+    # last_updated 仍用 fetched_at（但只统计属于该窗口的记录）
+    sql_last = f"""
     SELECT MAX(fetched_at_utc) AS last_ts
     FROM articles
-    WHERE fetched_at_utc >= ? AND fetched_at_utc < ?
+    WHERE {EVENT_TIME_SQL} >= ? AND {EVENT_TIME_SQL} < ?
     """
 
     total = conn.execute(sql_total, (window_start_utc_iso, window_end_utc_iso)).fetchone()["cnt"]
@@ -165,13 +210,12 @@ def query_primary_tags_top(
     window_end_utc_iso: str,
 ) -> List[Dict[str, Any]]:
     """
-    主标签 Top：在 SQLite 中存 json 数组，需要取出后在 Python 聚合。
-    数据量通常不大（一天几十/几百条），这样做足够稳定易维护。
+    主标签 Top：窗口过滤口径与列表一致（published_at 优先，否则 fetched_at）。
     """
-    sql = """
+    sql = f"""
     SELECT primary_tags_json
     FROM articles
-    WHERE fetched_at_utc >= ? AND fetched_at_utc < ?
+    WHERE {EVENT_TIME_SQL} >= ? AND {EVENT_TIME_SQL} < ?
     """
     rows = conn.execute(sql, (window_start_utc_iso, window_end_utc_iso)).fetchall()
 
@@ -205,10 +249,11 @@ def query_articles(
 ) -> Tuple[int, List[ArticleCard]]:
     """
     列表查询：
-    - 时间排序：优先 published_at，否则 fetched_at
+    - 窗口过滤：published_at 优先，否则 fetched_at（与概览/标签一致）
+    - 时间排序：同上
     - primary_tag/source/q 为可选过滤
     """
-    where = ["fetched_at_utc >= ? AND fetched_at_utc < ?"]
+    where = [f"{EVENT_TIME_SQL} >= ? AND {EVENT_TIME_SQL} < ?"]
     params: List[Any] = [window_start_utc_iso, window_end_utc_iso]
 
     if source:
@@ -220,7 +265,7 @@ def query_articles(
         like = f"%{q.strip()}%"
         params.extend([like, like, like])
 
-    # primary_tag：用 LIKE 在 json 文本里做包含匹配（简单可用；如需严格可改成 JSON1 扩展）
+    # primary_tag：用 LIKE 在 json 文本里做包含匹配（简单可用）
     if primary_tag:
         where.append("primary_tags_json LIKE ?")
         params.append(f"%{primary_tag.strip()}%")
@@ -238,8 +283,7 @@ def query_articles(
       published_at_utc, fetched_at_utc
     FROM articles
     WHERE {where_sql}
-    ORDER BY
-      COALESCE(published_at_utc, fetched_at_utc) DESC
+    ORDER BY {EVENT_TIME_SQL} DESC
     LIMIT ? OFFSET ?
     """
     rows = conn.execute(sql, params + [page_size, offset]).fetchall()
@@ -257,6 +301,8 @@ def query_articles(
 
         published = (r["published_at_utc"] or "").strip()
         fetched = (r["fetched_at_utc"] or "").strip()
+
+        # 前端显示时间：仍按方案A（published 优先，否则 fetched）
         time_str = published if published else fetched
 
         items.append(
@@ -272,6 +318,7 @@ def query_articles(
         )
 
     return int(total), items
+
 
 def query_existing_url_sources(
     conn: sqlite3.Connection,

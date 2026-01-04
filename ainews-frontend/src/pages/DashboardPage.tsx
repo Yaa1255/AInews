@@ -8,6 +8,7 @@ import { TagHeatmap } from "../components/TagHeatmap.tsx";
 import { ArticleList } from "../components/ArticleList";
 import { Loading } from "../components/Loading.tsx";
 import { ErrorState } from "../components/ErrorState.tsx";
+import { fmtWindowRange } from "../utils/time";
 
 async function promiseAllTuple<T extends readonly unknown[]>(
   values: T
@@ -80,6 +81,12 @@ export default function DashboardPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queryKey]);
 
+  const windowText =
+  overview.status === "ok"
+    ? fmtWindowRange(overview.data.time_window?.start_local, overview.data.time_window?.end_local)
+    : "";
+
+
   return (
     <div className="min-h-screen bg-gray-100">
       <div className="mx-auto max-w-6xl space-y-4 p-4">
@@ -92,7 +99,8 @@ export default function DashboardPage() {
           onSourceChange={setSource}
           primaryTag={primaryTag}
           onClearPrimaryTag={() => setPrimaryTag("")}
-          onRefresh={loadAll} // ✅ 新增：刷新后重新拉取数据
+          onRefresh={loadAll}
+          windowText={windowText}
         />
 
         {overview.status === "loading" && <Loading />}

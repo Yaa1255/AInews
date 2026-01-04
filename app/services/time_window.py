@@ -21,13 +21,16 @@ def compute_day_window(
     start_hour: int,
 ) -> TimeWindow:
     """
-    计算“day 对应的窗口”：
-      day 08:00（本地） ～ day+1 08:00（本地）
-    并同时返回 UTC 时间。
+    计算“day 作为窗口结束日”的窗口（北京时间口径）：
+      day-1 08:00（本地） ～ day 08:00（本地）
+
+    例如 day=2026-01-04, start_hour=8：
+      2026-01-03 08:00 ～ 2026-01-04 08:00（Asia/Shanghai）
     """
     tz = ZoneInfo(tz_name)
-    start_local = datetime.combine(day, time(hour=start_hour, minute=0, second=0), tzinfo=tz)
-    end_local = start_local + timedelta(days=1)
+
+    end_local = datetime.combine(day, time(hour=start_hour, minute=0, second=0), tzinfo=tz)
+    start_local = end_local - timedelta(days=1)
 
     start_utc = start_local.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
     end_utc = end_local.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
@@ -62,4 +65,29 @@ def compute_beijing_window(day_str: str | None, start_hour: int = BJ_START_HOUR)
         day=resolve_day_beijing(day_str),
         tz_name=BJ_TZ_NAME,
         start_hour=start_hour,
+    )
+def compute_beijing_window(
+    day: date,
+    tz_name: str,
+    start_hour: int,
+) -> TimeWindow:
+    """
+    计算“day 作为窗口结束日”的窗口：
+      day-1 08:00（本地） ～ day 08:00（本地）
+    并同时返回 UTC 时间。
+    """
+    tz = ZoneInfo(tz_name)
+
+    end_local = datetime.combine(day, time(hour=start_hour, minute=0, second=0), tzinfo=tz)
+    start_local = end_local - timedelta(days=1)
+
+    start_utc = start_local.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+    end_utc = end_local.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+
+    return TimeWindow(
+        start_utc=start_utc,
+        end_utc=end_utc,
+        start_local=start_local,
+        end_local=end_local,
+        tz=tz_name,
     )
