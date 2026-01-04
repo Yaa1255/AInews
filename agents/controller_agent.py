@@ -108,6 +108,19 @@ class ControllerAgent(BaseAgent):
             self.logger.error(f"工作流程执行失败: {e}")
             return {"status": "error", "error": str(e), "current_stage": self.current_stage}
 
+    async def run_data_acquisition(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
+        """仅执行采集阶段（供后端做增量去重后再进入后续处理）"""
+        return await self._execute_data_acquisition(input_data)
+
+    async def run_content_processing(self, acquisition_result: Dict[str, Any]) -> Dict[str, Any]:
+        """执行内容处理阶段（关键词粗筛 → LLM 精筛 → 富化）"""
+        return await self._execute_content_processing(acquisition_result)
+
+    async def run_report_generation(self, processing_result: Dict[str, Any]) -> Dict[str, Any]:
+        """执行报告阶段（目前多为兜底逻辑）"""
+        return await self._execute_report_generation(processing_result)
+
+
     # ===== 阶段 1：数据采集 =====
 
     async def _execute_data_acquisition(self, input_data: Dict[str, Any]) -> Dict[str, Any]:

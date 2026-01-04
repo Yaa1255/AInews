@@ -9,6 +9,14 @@ import { ArticleList } from "../components/ArticleList";
 import { Loading } from "../components/Loading.tsx";
 import { ErrorState } from "../components/ErrorState.tsx";
 
+async function promiseAllTuple<T extends readonly unknown[]>(
+  values: T
+): Promise<{ [K in keyof T]: Awaited<T[K]> }> {
+  // 兼容没有 Promise.all 元组重载的 TS/lib
+  return Promise.all(values as unknown as any) as any;
+}
+
+
 type LoadState<T> =
   | { status: "idle" | "loading" }
   | { status: "ok"; data: T }
@@ -32,7 +40,6 @@ export default function DashboardPage() {
     return JSON.stringify({ day, q, source, primaryTag, page, pageSize });
   }, [day, q, source, primaryTag, page, pageSize]);
 
-  // day 变化时重置分页
   useEffect(() => {
     setPage(1);
   }, [day, q, source, primaryTag]);
@@ -43,7 +50,7 @@ export default function DashboardPage() {
       setTags({ status: "loading" });
       setArticles({ status: "loading" });
 
-      const [ov, tg, art] = await Promise.all([
+      const [ov, tg, art] = await promiseAllTuple([
         api.overview(day),
         api.primaryTags(day),
         api.articles({
@@ -54,7 +61,8 @@ export default function DashboardPage() {
           source: source.trim() || undefined,
           primary_tag: primaryTag.trim() || undefined,
         }),
-      ]);
+      ] as const);
+
 
       setOverview({ status: "ok", data: ov });
       setTags({ status: "ok", data: tg });
@@ -84,6 +92,7 @@ export default function DashboardPage() {
           onSourceChange={setSource}
           primaryTag={primaryTag}
           onClearPrimaryTag={() => setPrimaryTag("")}
+          onRefresh={loadAll} // ✅ 新增：刷新后重新拉取数据
         />
 
         {overview.status === "loading" && <Loading />}
@@ -97,7 +106,6 @@ export default function DashboardPage() {
             items={tags.data.items}
             onSelectTag={(t) => {
               setPrimaryTag(t);
-              // 选中标签时自动滚动到列表区域（简单处理）
               setTimeout(() => {
                 document.getElementById("article-list")?.scrollIntoView({ behavior: "smooth" });
               }, 50);
@@ -109,12 +117,7 @@ export default function DashboardPage() {
 
         {articles.status === "loading" && <Loading />}
         {articles.status === "error" && <ErrorState error={articles.error} onRetry={loadAll} />}
-        {articles.status === "ok" && (
-          <ArticleList
-            data={articles.data}
-            onPageChange={(p) => setPage(p)}
-          />
-        )}
+        {articles.status === "ok" && <ArticleList data={articles.data} onPageChange={(p) => setPage(p)} />}
       </div>
     </div>
   );

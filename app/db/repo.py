@@ -273,3 +273,37 @@ def query_articles(
 
     return int(total), items
 
+def query_existing_url_sources(
+    conn: sqlite3.Connection,
+    pairs: List[Tuple[str, str]],
+) -> set[Tuple[str, str]]:
+    """
+    批量判断哪些 (url, source) 已存在于 articles 表中。
+    注意：SQLite 不方便直接 (url,source) IN (...)，用 OR 拼接即可（每次采集量通常不大，几十/几百条足够）。
+    """
+    cleaned: List[Tuple[str, str]] = []
+    seen = set()
+
+    for url, source in pairs:
+        u = (url or "").strip()
+        s = (source or "").strip()
+        if not u or not s:
+            continue
+        key = (u, s)
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(key)
+
+    if not cleaned:
+        return set()
+
+    where = " OR ".join(["(url = ? AND source = ?)"] * len(cleaned))
+    sql = f"SELECT url, source FROM articles WHERE {where}"
+
+    params: List[Any] = []
+    for u, s in cleaned:
+        params.extend([u, s])
+
+    rows = conn.execute(sql, params).fetchall()
+    return {(r["url"], r["source"]) for r in rows}
