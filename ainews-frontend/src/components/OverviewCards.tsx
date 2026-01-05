@@ -20,6 +20,7 @@ export function OverviewCards(props: { data: OverviewOut }) {
       <Card
         title="文章总数（当天范围内入库）"
         value={String(props.data.articles_total)}
+
       />
       <Card
         title="来源数"

@@ -22,7 +22,7 @@ export function TagHeatmap(props: {
   return (
     <div className="rounded-xl border bg-white p-4">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-semibold">主标签 Top（热力图）</div>
+        <div className="text-sm font-semibold">主标签 Top</div>
         <div className="text-xs text-gray-500">点击标签筛选列表</div>
       </div>
 

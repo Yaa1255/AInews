@@ -18,7 +18,7 @@ from typing import Dict, Any
 from .base_agent import BaseAgent
 from .data_acquisition_agent import DataAcquisitionAgent
 from .filtering_agent import FilteringAgent
-from .ai_relevance_agent import AIRelevanceAgent
+from .topic_relevance_agent import AIRelevanceAgent
 import config
 
 

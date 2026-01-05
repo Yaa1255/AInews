@@ -16,7 +16,7 @@ import requests
 import json
 from typing import Optional, Dict, Any
 
-from .text_budget import build_summary_input
+from app.utils.text_budget import build_summary_input
 
 
 class SummaryAgent:
