@@ -18,6 +18,7 @@ from typing import Dict, Any
 # === 基础配置（可通过环境变量覆盖） ===
 
 # API Key：使用环境变量 DEEPSEEK_API_KEY，
+
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 
 # 基础 URL 与默认模型，可按需通过环境变量覆盖
