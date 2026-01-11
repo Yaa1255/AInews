@@ -1,0 +1,25 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      # SQLite 持久化（对应 app/core/settings.py 里的 outputs/ai_news.sqlite3）
+      - ./outputs:/app/outputs
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./ainews-frontend
+      dockerfile: Dockerfile
+    ports:
+      - "5173:5173"
+    environment:
+      # 如果你前端需要通过环境变量指定后端地址（可选，看你前端实现）
+      # VITE_API_BASE: "http://localhost:8000/api/v1"
+      - CHOKIDAR_USEPOLLING=true
+    restart: unless-stopped

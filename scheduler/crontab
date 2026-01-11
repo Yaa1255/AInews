@@ -1,0 +1,1 @@
+10 8 * * * DAY=$(date +\%F); printf '{"day":"%s","max_articles_per_source":100}' "$DAY" | curl -sS -X POST http://backend:8000/api/v1/pipeline/run -H "accept: application/json" -H "Content-Type: application/json" --data-binary @- >> /var/log/cron.log 2>&1
