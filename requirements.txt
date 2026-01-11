@@ -1,0 +1,26 @@
+# =========================
+# AInews backend (Python 3.10)
+# =========================
+
+# ---- Web API ----
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.27,<1.0
+
+# ---- HTTP / feeds ----
+requests>=2.31,<3.0
+feedparser>=6.0.11,<7.0
+
+# ---- Article extraction (正文抓取) ----
+trafilatura>=1.6,<2.0
+lxml_html_clean>=0.1.1,<0.2
+
+# ---- LLM client (DeepSeek / OpenAI SDK) ----
+openai>=1.30,<2.0
+
+# ---- Time / timezone ----
+python-dateutil>=2.9,<3.0
+pytz>=2024.1
+tzdata>=2024.1
+
+# ---- Pydantic (FastAPI 0.110+ 默认走 pydantic v2) ----
+pydantic>=2.6,<3.0
