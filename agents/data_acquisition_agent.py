@@ -2,10 +2,13 @@
 # -*- coding: utf-8 -*-
 """
 数据采集 Agent：
-- RSS 源：feedparser 解析
+- RSS 源：feedparser 解析（只拿 title/url/summary/published_at 等，不抓网页正文）
 - Hacker News：Firebase API 拉取 item JSON
-  - 有 text：直接用（站内帖）
-  - 无 text：抓外链正文（外站）
+  - 有 text：作为 summary（站内帖），不抓网页正文
+  - 无 text：summary 置空（外站链接），不抓网页正文
+
+⚠️ 说明：
+“抓正文整体”已从采集阶段移除，应该放在关键词粗筛之后统一执行（减少无效外站请求）。
 """
 
 import asyncio
@@ -20,8 +23,7 @@ import requests
 
 import config
 from .base_agent import BaseAgent
-from datetime import datetime
-from typing import Optional
+
 
 def _parse_iso_utc(s: Optional[str]) -> Optional[datetime]:
     """
@@ -33,7 +35,6 @@ def _parse_iso_utc(s: Optional[str]) -> Optional[datetime]:
     t = s.strip()
     if not t:
         return None
-    # 兼容末尾 Z
     if t.endswith("Z"):
         t = t[:-1]
     try:
@@ -48,7 +49,7 @@ class DataAcquisitionAgent(BaseAgent):
     def __init__(self, data_sources: Optional[List[Dict[str, Any]]] = None) -> None:
         super().__init__(
             name="DataAcquisitionAgent",
-            description="从Hacker News和多个RSS源采集资讯的数据采集Agent",
+            description="从Hacker News和多个RSS源采集资讯的数据采集Agent（采集阶段不抓外站正文）",
         )
         self.data_sources = data_sources or config.DATA_SOURCES
         self.session = requests.Session()
@@ -117,77 +118,7 @@ class DataAcquisitionAgent(BaseAgent):
         except Exception:
             return {"__raw_repr__": str(entry)}
 
-    # ---------------------- 外站正文抓取（trafilatura） ----------------------
-
-    def _load_trafilatura(self):
-        """延迟导入 trafilatura；失败打印真实原因"""
-        try:
-            import trafilatura  # type: ignore
-            return trafilatura
-        except ImportError as e:
-            self.logger.warning(
-                f"trafilatura 导入失败（ImportError）。请确认已安装 trafilatura 与 lxml_html_clean。错误: {e}"
-            )
-            return None
-        except Exception as e:
-            self.logger.exception(
-                f"trafilatura 导入失败（非 ImportError，可能为依赖冲突/同名遮蔽）。错误: {e}"
-            )
-            return None
-
-    def _fetch_article_fulltext(self, url: str) -> str:
-        """抓取网页 HTML 并抽取正文，失败返回空串"""
-        trafilatura = self._load_trafilatura()
-        if trafilatura is None:
-            return ""
-
-        timeout = int(getattr(config, "FULLTEXT_FETCH_TIMEOUT_SECONDS", 20) or 20)
-
-        try:
-            resp = self.session.get(
-                url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (compatible; AINewsBot/1.0; +https://example.com)",
-                },
-                timeout=timeout,
-            )
-            resp.raise_for_status()
-        except Exception as e:
-            self.logger.debug(f"抓取网页失败: {url} - {e}")
-            return ""
-
-        try:
-            text = trafilatura.extract(
-                resp.text,
-                include_comments=False,
-                include_tables=False,
-                favor_precision=True,
-            )
-            return (text or "").strip()
-        except Exception as e:
-            self.logger.debug(f"正文抽取失败: {url} - {e}")
-            return ""
-
     # ---------------------- 主流程 ----------------------
-
-    # agent/data_acquisition_agent.py
-
-    from datetime import datetime, timedelta
-    from typing import Dict, Any, Optional
-
-    def _parse_iso_utc(s: Optional[str]) -> Optional[datetime]:
-        if not s or not isinstance(s, str):
-            return None
-        t = s.strip()
-        if not t:
-            return None
-        # 兼容形如 2026-01-03T00:00:00Z
-        if t.endswith("Z"):
-            t = t[:-1]
-        try:
-            return datetime.fromisoformat(t)
-        except Exception:
-            return None
 
     async def process(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         """执行数据采集（支持指定 UTC 窗口）"""
@@ -198,7 +129,7 @@ class DataAcquisitionAgent(BaseAgent):
         time_range_hours = int(config_data.get("time_range_hours", 24))
         max_per_source = int(config_data.get("max_articles_per_source", 50))
 
-        # ✅ 新增：允许外部指定窗口（UTC ISO）
+        # ✅ 允许外部指定窗口（UTC ISO）
         end_time_utc = _parse_iso_utc(config_data.get("end_time_utc"))
         start_time_utc = _parse_iso_utc(config_data.get("start_time_utc"))
 
@@ -212,8 +143,8 @@ class DataAcquisitionAgent(BaseAgent):
             max_per_source,
         )
 
-        all_articles = []
-        failed_sources = []
+        all_articles: List[Dict[str, Any]] = []
+        failed_sources: List[str] = []
 
         tasks = [
             asyncio.to_thread(self._fetch_single_source, source, cutoff, max_per_source)
@@ -278,7 +209,7 @@ class DataAcquisitionAgent(BaseAgent):
             logging.exception(f"采集数据源 {name} 发生异常")
             return [], str(e)
 
-    # ---------------------- RSS 采集 ----------------------
+    # ---------------------- RSS 采集（不抓正文） ----------------------
 
     def _fetch_rss_source(
         self,
@@ -325,8 +256,7 @@ class DataAcquisitionAgent(BaseAgent):
             link = getattr(entry, "link", "") or ""
             summary = self._extract_rss_entry_summary(entry)
 
-            # RSS 是否抓正文：这里保持你现有策略（只要你愿意也可在此处加“summary为空抓正文”）
-            # 目前不强制抓全文，避免对所有 RSS 站点造成大量请求。
+            # ✅ 采集阶段不抓网页正文
             content = ""
 
             article = {
@@ -346,7 +276,7 @@ class DataAcquisitionAgent(BaseAgent):
 
         return articles
 
-    # ---------------------- Hacker News 采集（新策略） ----------------------
+    # ---------------------- Hacker News 采集（采集阶段不抓外站正文） ----------------------
 
     def _fetch_hacker_news(
         self,
@@ -354,12 +284,13 @@ class DataAcquisitionAgent(BaseAgent):
         cutoff: datetime,
         max_per_source: int,
     ) -> List[Dict[str, Any]]:
-        """从 Hacker News Firebase API 获取内容（新策略）
+        """从 Hacker News Firebase API 获取内容（采集阶段不抓外站正文）
 
         策略：
         - 先用 Firebase API 获取 item 原始 JSON
-        - 若 item.text 有内容（Ask/Show 等站内帖），直接使用 text（去 HTML 后）作为 summary/content，不抓外站
-        - 若 item.text 为空（大多数外链 story），再抓取 data.url 对应外站网页正文抽取为 content
+        - 若 item.text 有内容（Ask/Show 等站内帖），summary 使用 text（去 HTML 后）
+        - 若 item.text 为空（大多数外链 story），summary 置空（不再使用“标题+链接”伪摘要）
+        - content 一律置空（不抓网页正文），外站正文在关键词粗筛之后统一抓
         """
         base_url = source.get("url", "https://hacker-news.firebaseio.com/v0/").rstrip("/")
         name = source.get("name", "Hacker News")
@@ -411,16 +342,8 @@ class DataAcquisitionAgent(BaseAgent):
             # summary：站内帖用 text；外链保持为空（不再用“标题+链接”伪摘要）
             summary = hn_text
 
-            # content：
-            # - 若 hn_text 存在：直接用（不抓外站）
-            # - 若 hn_text 为空：仅当 data.url 存在（外链）时抓外站正文
-            content = hn_text
-            if not content:
-                external_url = data.get("url")  # 只有真正外链才抓
-                if external_url:
-                    content = self._fetch_article_fulltext(external_url)
-                else:
-                    content = ""
+            # ✅ 采集阶段不抓网页正文：content 一律为空
+            content = ""
 
             article = {
                 "title": title,
@@ -435,6 +358,8 @@ class DataAcquisitionAgent(BaseAgent):
                 "hn_item_id": story_id,
                 "hn_by": data.get("by", ""),
                 "hn_descendants": data.get("descendants", 0),
+                # 可选：保留原始 text（未 strip 的 HTML），后续需要也能用
+                "hn_text_html": hn_text_html,
             }
 
             articles.append(article)

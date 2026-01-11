@@ -7,13 +7,15 @@
 架构分层：
 - 采集层（data_acquisition）：DataAcquisitionAgent
 - 筛选层（filtering）：FilteringAgent（关键词粗筛）
+- 抓正文（fulltext_fetch）：在关键词粗筛之后进行（本文件内置实现）
 - 精筛层（ai_relevance）：AIRelevanceAgent（LLM 精筛）
 - 富化层（classification）：ClassificationAgent（标签 + 本土化标题 + 中文摘要）
 - 报告层（report_generation）：后续可扩展为独立 Agent
 """
 
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, Optional
+import re
 
 from .base_agent import BaseAgent
 from .data_acquisition_agent import DataAcquisitionAgent
@@ -46,6 +48,9 @@ class ControllerAgent(BaseAgent):
         self.sub_agents["filtering"] = FilteringAgent()
         self.sub_agents["ai_relevance"] = AIRelevanceAgent()
 
+        # 抓正文：不要求你额外注册 agent，这里直接在 controller 内置实现
+        # 若你未来想抽成独立 Agent，再通过 self.sub_agents["fulltext_fetch"] 接入即可
+
     async def register_agent(self, agent: BaseAgent, agent_type: str):
         """注册子Agent到系统中"""
         if agent_type in self.sub_agents:
@@ -67,7 +72,7 @@ class ControllerAgent(BaseAgent):
             self.current_stage = "data_acquisition"
             acquisition_result = await self._execute_data_acquisition(input_data)
 
-            # 2) 内容处理（关键词粗筛 → LLM 精筛 → 富化）
+            # 2) 内容处理（关键词粗筛 → 抓正文（新增）→ LLM 精筛 → 富化）
             self.current_stage = "content_processing"
             processing_result = await self._execute_content_processing(acquisition_result)
 
@@ -113,13 +118,12 @@ class ControllerAgent(BaseAgent):
         return await self._execute_data_acquisition(input_data)
 
     async def run_content_processing(self, acquisition_result: Dict[str, Any]) -> Dict[str, Any]:
-        """执行内容处理阶段（关键词粗筛 → LLM 精筛 → 富化）"""
+        """执行内容处理阶段（关键词粗筛 → 抓正文（新增）→ LLM 精筛 → 富化）"""
         return await self._execute_content_processing(acquisition_result)
 
     async def run_report_generation(self, processing_result: Dict[str, Any]) -> Dict[str, Any]:
         """执行报告阶段（目前多为兜底逻辑）"""
         return await self._execute_report_generation(processing_result)
-
 
     # ===== 阶段 1：数据采集 =====
 
@@ -139,7 +143,7 @@ class ControllerAgent(BaseAgent):
             self.logger.error(f"数据采集Agent执行失败: {e}")
             return await self._fallback_data_acquisition(input_data)
 
-    # ===== 阶段 2：内容处理（筛选 → 精筛 → 富化） =====
+    # ===== 阶段 2：内容处理（筛选 → 抓正文 → 精筛 → 富化） =====
 
     async def _execute_content_processing(self, acquisition_result: Dict[str, Any]) -> Dict[str, Any]:
         self.logger.info("开始内容处理阶段")
@@ -153,6 +157,14 @@ class ControllerAgent(BaseAgent):
         keyword_filtered = 0
         llm_filtered = 0
 
+        # ✅ 新增：正文抓取统计（只对粗筛通过的文章执行）
+        fulltext_stats = {
+            "attempted": 0,
+            "success": 0,
+            "failed": 0,
+            "skipped": 0,
+        }
+
         for article in articles:
             try:
                 # 2.1 关键词粗筛
@@ -160,6 +172,11 @@ class ControllerAgent(BaseAgent):
                 if not filtering_result.get("is_relevant", False):
                     keyword_filtered += 1
                     continue
+
+                # ✅ 2.1.5 抓正文整体（放在关键词粗筛之后）
+                # 只对粗筛通过的文章执行；抓到的正文写回 article["content"]
+                fulltext_result = await self._execute_fulltext_fetch(article)
+                fulltext_stats[fulltext_result.get("stat", "skipped")] += 1
 
                 # 2.2 LLM 精筛（第二道门）
                 ai_relevance_result = await self._execute_ai_relevance(article, filtering_result)
@@ -181,6 +198,7 @@ class ControllerAgent(BaseAgent):
                 processed_article = {
                     **article,
                     "filtering_result": filtering_result,
+                    "fulltext_result": fulltext_result,  # ✅ 新增：记录本条正文抓取结果
                     "ai_relevance_result": ai_relevance_result,
                     "classification_result": classification_result,
                     "summarization_result": summarization_result,
@@ -202,6 +220,7 @@ class ControllerAgent(BaseAgent):
             "articles_filtered": keyword_filtered + llm_filtered,
             "articles_filtered_by_keywords": keyword_filtered,
             "articles_filtered_by_llm": llm_filtered,
+            "fulltext_fetch": fulltext_stats,  # ✅ 新增：本次运行正文抓取统计
             "processed_articles": processed_articles,
         }
 
@@ -237,6 +256,148 @@ class ControllerAgent(BaseAgent):
             except Exception as e:
                 self.logger.warning(f"分类Agent执行失败，使用传统方式: {e}")
         return self._traditional_classification(article)
+
+    # ===== 阶段 2.1.5：抓正文（新增，放在关键词粗筛之后） =====
+
+    def _strip_html(self, text: str) -> str:
+        if not text:
+            return ""
+        t = re.sub(r"<[^>]+>", " ", text)
+        t = t.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        t = t.replace("&quot;", '"').replace("&#39;", "'")
+        t = re.sub(r"\s+", " ", t).strip()
+        return t
+
+    def _summary_low_quality(self, article: Dict[str, Any]) -> bool:
+        """
+        判断 summary 是否不足以支撑后续（需要抓正文）。
+        - MIT 这类如果 summary 很长（疑似正文），则不抓
+        - HN 外链 story 通常 summary 很短/为空，需要抓（但在粗筛之后）
+        """
+        s = self._strip_html(article.get("summary", "") or "")
+        if not s:
+            return True
+        if len(s) >= 1200:
+            # summary 已经很长了，基本可当正文，不再抓
+            return False
+        if len(s) < 80:
+            return True
+        # 只有链接/几乎是链接
+        if re.fullmatch(r"https?://\S+", s):
+            return True
+        if "http://" in s or "https://" in s:
+            rest = re.sub(r"https?://\S+", " ", s)
+            rest = re.sub(r"\s+", " ", rest).strip()
+            if len(rest) < 30:
+                return True
+        return False
+
+    def _should_fetch_fulltext(self, article: Dict[str, Any]) -> bool:
+        # 已有正文就不抓
+        if (article.get("content") or "").strip():
+            return False
+
+        url = (article.get("url") or "").strip()
+        if not url:
+            return False
+
+        source = (article.get("source") or "").strip().lower()
+
+        # Hacker News：如果 API 返回 text（summary）足够长就不抓；否则抓外链正文
+        if source == "hacker news":
+            s = self._strip_html(article.get("summary", "") or "")
+            if s and len(s) >= 80:
+                return False
+            return True
+
+        # 其他源：summary 不足才抓（避免浪费）
+        return self._summary_low_quality(article)
+
+    def _fetch_fulltext_with_trafilatura(self, url: str) -> str:
+        """
+        用 trafilatura 抓正文。
+        注意：如果你环境缺 lxml_html_clean，会 ImportError，此处会捕获并返回空串。
+        """
+        try:
+            import requests
+            import trafilatura
+
+            resp = requests.get(
+                url,
+                timeout=20,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (AInews ControllerAgent)",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                },
+            )
+            if resp.status_code != 200:
+                return ""
+
+            html = resp.text
+            text = trafilatura.extract(
+                html,
+                include_comments=False,
+                include_tables=False,
+                favor_recall=True,
+            )
+            return (text or "").strip()
+        except Exception as e:
+            # 这里不抛出，避免影响主流程
+            self.logger.debug(f"trafilatura 抓正文失败 url={url}, err={e}")
+            return ""
+
+    async def _execute_fulltext_fetch(self, article: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        抓正文执行器：在关键词粗筛通过后调用。
+        返回：
+        - stat: attempted/success/failed/skipped
+        - method/reason/len
+        """
+        url = (article.get("url") or "").strip()
+
+        if not self._should_fetch_fulltext(article):
+            return {
+                "stat": "skipped",
+                "method": "no_need_or_no_url",
+                "reason": "已有content或summary足够，或无url",
+                "content_len": len((article.get("content") or "").strip()),
+            }
+
+        # 如果你未来注册了 fulltext_fetch agent，这里也可以优先走 agent
+        if "fulltext_fetch" in self.sub_agents:
+            try:
+                out = await self.sub_agents["fulltext_fetch"].process({"article": article})
+                # 约定 out 里含 content
+                content = (out.get("content") or "").strip()
+                if content:
+                    article["content"] = content
+                    article["content_method"] = out.get("method", "agent_fulltext_fetch")
+                    return {
+                        "stat": "success",
+                        "method": article.get("content_method"),
+                        "reason": out.get("reason", "fetched by agent"),
+                        "content_len": len(content),
+                    }
+                return {
+                    "stat": "failed",
+                    "method": out.get("method", "agent_fulltext_fetch"),
+                    "reason": out.get("reason", "agent returned empty content"),
+                    "content_len": 0,
+                }
+            except Exception as e:
+                self.logger.warning(f"fulltext_fetch agent 执行失败，改用内置抓取: {e}")
+
+        # 内置抓取（trafilatura）
+        if not url:
+            return {"stat": "skipped", "method": "no_url", "reason": "no url", "content_len": 0}
+
+        content = self._fetch_fulltext_with_trafilatura(url)
+        if content:
+            article["content"] = content
+            article["content_method"] = "trafilatura"
+            return {"stat": "success", "method": "trafilatura", "reason": "ok", "content_len": len(content)}
+
+        return {"stat": "failed", "method": "trafilatura", "reason": "empty_or_failed", "content_len": 0}
 
     # ===== 阶段 3：报告生成 =====
 
